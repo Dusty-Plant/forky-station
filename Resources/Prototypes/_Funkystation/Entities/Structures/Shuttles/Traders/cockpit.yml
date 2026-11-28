@@ -1,0 +1,170 @@
+- type: entity
+  parent: [ BaseMachinePowered, BaseStructureHealth ]
+  id: TraderCockpit
+  name: trader shuttle cockpit
+  description: A trader shuttle's cockpit. Contains power generation equipment, a life support system and navigation console. Usually made so stepping out is not required for normally operating the ship.
+  components:
+  - type: SistrCore #Make new type for the custom messages and replace this!!!!!!!!!!!!!
+  - type: RadioSpeaker  #Makes the cockpit relay hailing channel chatter in a whisper. Useful for people near the cockpit if they want to listen in, and adds some realism
+    channels:
+    - Hailing
+  - type: ChatRepeatIgnoreSender
+  - type: TelecomExempt
+  - type: Speech
+    speechVerb: Robotic #not sure if this applies to text relayed to the area near the cockpit or just all speech from this entity
+    speechBubbleOffset: 0.5
+  - type: Sprite
+    sprite: _Funkystation/Structures/Machines/sistr.rsi # MAKE NEW SPRITE !!!!!!!!!!!!!!!!!!!
+    layers:
+    - state: base
+      map: [ "base" ]
+    - state: on # NO NEED FOR THIS, THEY WILL ALWAYS BE ON!
+      shader: unshaded
+      visible: false
+      map: [ "powerLight" ]
+  - type: Appearance
+  - type: GenericVisualizer
+    visuals:
+      enum.PowerDeviceVisuals.Powered:
+        powerLight:
+          True: { visible: true }
+          False: { visible: false }
+  - type: PointLight
+    enabled: false
+    castShadows: false
+    radius: 1.5
+    energy: 3.0
+    color: "#86c69a"
+  - type: LitOnPowered
+  - type: AmbientOnPowered
+  - type: AmbientSound # Current sound is the default server fans at low volume when one approaches close to the entity. This can be changed in the future
+    volume: -12
+    range: 2
+    enabled: false
+    sound:
+      path: /Audio/Ambience/Objects/server_fans.ogg
+  - type: Physics
+    bodyType: Static
+  
+  #LV POWER GENERAION
+  - type: NodeContainer
+    examinable: true
+    nodes:
+      output:
+        !type:CableDeviceNode
+        nodeGroupID: Apc
+  - type: Electrified
+    onHandInteract: false
+    onInteractUsing: false
+    onBump: false
+    requirePower: false
+    lowVoltageNode: output
+  - type: BatterySelfRecharger
+    autoRechargeRate: 50000
+  - type: PowerProvider # NOT SURE IF NEEDED
+    voltage: Apc
+  - type: Apc
+    voltage: Apc # NOT SURE IF NEEDED
+  - type: ExtensionCableProvider # PROVIDES POWER TO CONNECTED NETWORK
+  - type: Battery
+    # Very important:
+    # Disable networking to prevent the battery getting continuously dirtied every tick as it interacts with the power network.
+    # This can not be done by changing the charge rate as the power supply ramps up over time.
+    # This disables prediction for this battery.
+    netsync: false
+    maxCharge: 50000
+    startingCharge: 50000
+  - type: ExaminableBattery # DO NOT REMOVE (somehow, this component is instrumental for the power generation to work)
+  - type: PowerNetworkBattery
+    maxSupply: 10000
+    maxChargeRate: 5000
+    supplyRampTolerance: 1000
+    supplyRampRate: 500
+  - type: PowerMonitoringDevice #IN CASE THERE'S EVER A POWER MONITOR PUT ON THE SHUTTLE, JUST SHOWS AS AN APC (implies APC inside the cockpit)
+    group: APC
+    sourceNode: input
+    loadNode: output
+    collectionName: apc
+    sprite: Structures/Wallmounts/apc.rsi
+    state: static
+  
+  #SHUTTLE NAVIGATION BEHAVIOUR
+  - type: ShuttleConsole
+  - type: RadarConsole
+
+  - type: Fixtures
+    fixtures:
+      fix1:
+        shape:
+          !type:PhysShapeAabb
+          bounds: "-0.86,-0.98,0.86,0.98" # IMPORTANT!!!!!!!!!!!
+        density: 190
+        mask:
+        - MachineMask
+        layer:
+        - MachineLayer
+  - type: Damageable
+    damageModifierSet: SteelMod
+  - type: Destructible  # MAKE IT SPAWN A DESTROYED COCKPIT INSTEAD!!!!!!!!
+    thresholds: #ADD A TRIGGER TO MAKE IT DAMAGED LIKE WINDOWS AND THEN IT CAN ALERT THE STATION
+    - trigger:
+        !type:DamageTrigger
+        damage: 400
+      behaviors:
+      - !type:PlaySoundBehavior
+        sound:
+          collection: MetalBreak
+      - !type:SpawnEntitiesBehavior
+        spawn:
+          SistrCoreDestroyed:
+            min: 1
+            max: 1
+      - !type:DoActsBehavior
+        acts: [ "Destruction" ]
+
+- type: entity
+  id: TraderCockpitDestroyed
+  parent: [ BaseStructure, BaseStructureHealth ]
+  name: destroyed trader shuttle cockpit
+  description: The remains of a trader shuttle's cockpit. There are no life signs inside and the power is off.
+  components:
+  - type: Transform
+    anchored: true
+  - type: Sprite
+    sprite: _Funkystation/Structures/Machines/sistr.rsi # CHANGE THE SPRITE TO THE COCKPIT ONE!!!
+    state: destroyed
+  - type: Physics
+    bodyType: Static
+  - type: InteractionOutline
+  - type: Anchorable
+  - type: Rotatable
+  - type: Pullable
+  - type: Fixtures
+    fixtures:
+      fix1:
+        shape:
+          !type:PhysShapeAabb
+          bounds: "-0.86,-0.98,0.86,0.98" # SAME AS ABOVE!!!!!!
+        density: 190
+        mask:
+        - MachineMask
+        layer:
+        - MachineLayer
+  - type: Damageable
+    damageModifierSet: SteelMod
+  - type: Destructible
+    thresholds:
+    - trigger:
+        !type:DamageTrigger
+        damage: 400
+      behaviors:
+      - !type:PlaySoundBehavior
+        sound:
+          collection: MetalBreak
+      - !type:SpawnEntitiesBehavior
+        spawn:
+          SheetSteel1: # MAKE IT SPAWN SOMETHING USEFUL AND SOMETHING SILLY WHEN IT GETS FULLY BROKEN!! (EYES AND ORGANS AND URANIUM AND PLASTEEL AND SILVER ETC)
+            min: 15
+            max: 15
+      - !type:DoActsBehavior
+        acts: [ "Destruction" ]
