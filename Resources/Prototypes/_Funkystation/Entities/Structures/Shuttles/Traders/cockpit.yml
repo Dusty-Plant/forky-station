@@ -92,6 +92,7 @@
   - type: ShuttleConsole
   - type: RadarConsole
 
+  #DIMENTIONS AND DAMAGE
   - type: Fixtures
     fixtures:
       fix1:
@@ -122,6 +123,7 @@
       - !type:DoActsBehavior
         acts: [ "Destruction" ]
 
+#DESTROYED VERSION
 - type: entity
   id: TraderCockpitDestroyed
   parent: [ BaseStructure, BaseStructureHealth ]
