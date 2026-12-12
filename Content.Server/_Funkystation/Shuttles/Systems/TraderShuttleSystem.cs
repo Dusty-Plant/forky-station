@@ -47,7 +47,7 @@ namespace Content.Server._Funkystation.Shuttles.Systems; //defines the name of t
 public sealed partial class TraderShuttleSystem : EntitySystem
 {
     /*
-     * Handles the escape shuttle + CentCom.
+     * Handles the trader shuttle spawn
      */
 
     [Dependency] private IAdminLogManager _logger = default!;
@@ -74,542 +74,108 @@ public sealed partial class TraderShuttleSystem : EntitySystem
     [Dependency] private IConfigurationManager _cfg = null!; // funky - pa announcements cvar
     [Dependency] private AnnouncerManager _announcer = default!; // Macrocosm edit
 
-    private const float ShuttleSpawnBuffer = 1f;
+    private const float ShuttleSpawnBuffer = 1f; //used as a buffer when registering the size value of the shuttle. Adding 1 acts as a small guard rail against unintended collisions when spawning. 
 
     private bool _traderShuttleEnabled; //used to check if traders are on via the cvar
 
-    private static readonly ProtoId<TagPrototype> DockTag = "DockEmergency"; //dont think I need this
-
-    public override void Initialize() //I think this spawns the shuttle?..
+    public override void Initialize() //Initializing the system
     {
         base.Initialize();
 
-        _emergencyShuttleEnabled = ConfigManager.GetCVar(CCVars.EmergencyShuttleEnabled);
-        // Don't immediately invoke as roundstart will just handle it.
-        Subs.CVar(ConfigManager, CCVars.EmergencyShuttleEnabled, SetEmergencyShuttleEnabled);
+        _traderShuttlesEnabled = ConfigManager.GetCVar(CCVars.TraderShuttlesEnabled);
+        // Don't immediately invoke as roundstart will just handle it. MAKE SURE TO HAVE THIS HAPPEN IF TRADERS ARE ON. WILL CREATE THIS SYSTEM
+        Subs.CVar(ConfigManager, CCVars.TraderShuttlesEnabled, SetTraderShuttlesEnabled);
 
-        SubscribeLocalEvent<RoundStartingEvent>(OnRoundStart);
-        SubscribeLocalEvent<RoundRestartCleanupEvent>(OnRoundCleanup);
-        SubscribeLocalEvent<StationEmergencyShuttleComponent, StationPostInitEvent>(OnStationStartup);
-        SubscribeLocalEvent<StationCentcommComponent, ComponentShutdown>(OnCentcommShutdown);
-        SubscribeLocalEvent<StationCentcommComponent, MapInitEvent>(OnStationInit);
+        // make any object of this class listen for these events that won't be coming from over the network (server side in this case because we're in content.server)
+        SubscribeLocalEvent<RoundStartingEvent>(OnRoundStart); //listens for the round starting..
+        SubscribeLocalEvent<RoundRestartCleanupEvent>(OnRoundCleanup); //listens to check for the round restarting in order to stop/reset some things
+        
+        SubscribeLocalEvent<TraderShuttleComponent, TraderDamagedEvent>(OnTraderDamaged);//raised if key trader shuttle infrastructure is damaged
+        SubscribeLocalEvent<TraderShuttleComponent, TraderKilledEvent>(OnTraderKilled);//raised if the cockpit gets killed
+        SubscribeLocalEvent<TraderShuttleComponent, TraderDepartureEvent>(OnTraderDeparture);//traders leaving can have consequences for reputation. must contain the rep loss if any 
+        SubscribeLocalEvent<TraderShuttleComponent, TraderArrivalEvent>(OnTraderArrival);
+        // make any object of this class listen for these events coming from over the network (so from a client in this case)
+        SubscribeNetworkEvent<TraderShuttlesRequestPositionMessage>(OnTraderShuttlesRequestPosition); //for debugging. returns all trader shuttles and their position
+        //need network events for being told about purchases, bounty completions
 
-        SubscribeLocalEvent<EmergencyShuttleComponent, FTLStartedEvent>(OnEmergencyFTL);
-        SubscribeLocalEvent<EmergencyShuttleComponent, FTLCompletedEvent>(OnEmergencyFTLComplete);
-        SubscribeNetworkEvent<EmergencyShuttleRequestPositionMessage>(OnShuttleRequestPosition);
-        InitializeEmergencyConsole();
     }
 
     private void OnRoundStart(RoundStartingEvent ev)
     {
-        CleanupEmergencyConsole();
-        _roundEndCancelToken = new CancellationTokenSource();
+        //generate a table of prices for all items that can be bought, along with an attached multiplier (price fluctuation)
+        //randomly modify all multipliers slightly
+        //create reputation and have it start at the normal medium value (0) with a small random modifier
+        //create and start time counter for spawning next trader shuttle (5 minutes - rep (in seconds))
     }
-
+    
     private void OnRoundCleanup(RoundRestartCleanupEvent ev)
     {
-        _roundEndCancelToken?.Cancel();
-        _roundEndCancelToken = null;
+        //stop the counter for trader spawn
     }
 
-    private void OnCentcommShutdown(EntityUid uid, StationCentcommComponent component, ComponentShutdown args)
+    private void OnTraderDamaged(TraderShuttleComponent traderID, TraderDamagedEvent ev)
     {
-        ClearCentcomm(component);
+        //lowers rep by 60 (value to be tweaked)
+        //the message sent to the station should be done from the cockpit so theres no need to do it from this system 
+
     }
 
-    private void ClearCentcomm(StationCentcommComponent component)
+    private void OnTraderKilled(TraderShuttleComponent traderID, TraderKilledEvent ev)
     {
-        QueueDel(component.Entity);
-        QueueDel(component.MapEntity);
-        component.Entity = null;
-        component.MapEntity = null;
+        //lowers rep by 120 (value to be tweaked)
+        //the message sent to the station should be done from the cockpit so theres no need to do it from this system 
+        //the trading terminal must be disabled when this happens, needs to be relayed from this system since the cockpit doesnt know its gridID(?)
+
+    }
+
+
+    /// <summary>
+    ///     Attempts to get the EntityUid of every existing trader shuttle. can be used for debugging or other reasons. can return an empty list!
+    /// </summary>
+    public List<EntityUid> GetTraderShuttles()
+    {
+        List<EntityUid> shuttleList = new List<EntityUid>();//the list of trader shuttle entity IDs to be returned
+        var allEntities = AllEntityQuery<TraderShuttleComponent>(); //putting the result of allentityquery into a var for better legibility
+        while (allEntities.MoveNext(out var entityUid, out _)) //moving through the list generated by allentityquery, pulling out the entityUid of each shuttle but not their component which we can ignore 
+        {
+            shuttleList.Add(entityUid); //iteratively adding each uid to our return list 
+        }
+        return shuttleList; //providing the list of uids as a return. can be empty!
     }
 
     /// <summary>
-    ///     Attempts to get the EntityUid of the emergency shuttle
+    ///     Runs every tick, allows for updating things such as rep and prices in real time
     /// </summary>
-    public EntityUid? GetShuttle()
-    {
-        AllEntityQuery<EmergencyShuttleComponent>().MoveNext(out var shuttle, out _);
-        return shuttle;
-    }
-
-    private void SetEmergencyShuttleEnabled(bool value)
-    {
-        if (_emergencyShuttleEnabled == value)
-            return;
-
-        _emergencyShuttleEnabled = value;
-
-        if (value)
-        {
-            SetupEmergencyShuttle();
-        }
-        else
-        {
-            CleanupEmergencyShuttle();
-        }
-    }
-
-    private void CleanupEmergencyShuttle()
-    {
-        var query = AllEntityQuery<StationCentcommComponent>();
-
-        while (query.MoveNext(out var uid, out _))
-        {
-            RemCompDeferred<StationCentcommComponent>(uid);
-        }
-    }
-
     public override void Update(float frameTime)
     {
         base.Update(frameTime);
-        // Don't handle any of this logic if in lobby
-        if (_ticker.RunLevel != GameRunLevel.PreRoundLobby)
-            UpdateEmergencyConsole(frameTime);
+        if (_ticker.RunLevel != GameRunLevel.PreRoundLobby)// Don't handle any of this logic if in lobby
+            UpdateEmergencyConsole(frameTime); //TODO: make this update other things instead
     }
 
     /// <summary>
-    ///     If the client is requesting debug info on where an emergency shuttle would dock.
+    ///     Handles deleting the trader shuttle once it enters FTL (leaving the station)
     /// </summary>
-    private void OnShuttleRequestPosition(EmergencyShuttleRequestPositionMessage msg, EntitySessionEventArgs args)
+    //TODO: check arrivals shuttle to see how it leaves players behind
+    private void OnTraderFTL(EntityUid uid, TraderShuttleComponent component, ref FTLStartedEvent args)
     {
-        if (!_admin.IsAdmin(args.SenderSession))
-            return;
-
-        var player = args.SenderSession.AttachedEntity;
-        if (player is null)
-            return;
-
-        var station = _station.GetOwningStation(player.Value);
-
-        if (!TryComp<StationEmergencyShuttleComponent>(station, out var stationShuttle) ||
-            !HasComp<ShuttleComponent>(stationShuttle.EmergencyShuttle))
-        {
-            return;
-        }
-
-        var targetGrid = _station.GetLargestGrid(station.Value);
-        if (targetGrid == null)
-            return;
-
-        var config = _dock.GetDockingConfig(stationShuttle.EmergencyShuttle.Value, targetGrid.Value, DockTag);
-        if (config == null)
-            return;
-
-        RaiseNetworkEvent(new EmergencyShuttlePositionMessage()
-        {
-            StationUid = GetNetEntity(targetGrid),
-            Position = config.Area,
-        });
+        //TODO: figure out how to safely delete a grid and its components.
     }
 
     /// <summary>
-    ///     Escape shuttle FTL event handler. The only escape shuttle FTL transit should be from station to centcomm at round end
+    /// Calculates the countdown until a trader shuttle leaves (Estimated Time of Departure) and sends it to the corresponding ETDscreen
     /// </summary>
-    private void OnEmergencyFTL(EntityUid uid, EmergencyShuttleComponent component, ref FTLStartedEvent args)
+    private void StartTraderETD()
     {
-        var ftlTime = TimeSpan.FromSeconds
-        (
-            TryComp<FTLComponent>(uid, out var ftlComp) ? ftlComp.TravelTime : _shuttle.DefaultTravelTime
-        );
+        int stayDuration = 900; //the default stay duration for a trader shuttle is 15 minutes (900 seconds). It can change based on some factors.
 
-        if (TryComp<DeviceNetworkComponent>(uid, out var netComp))
+        // Make the trader shuttle wait 5 minutes longer if it is desperate
+        if (true) //TODO: make this check if the trader is desperate
         {
-            var payload = new ScreenShuttlePayload
-            {
-                Shuttle = uid,
-                SourceMap = args.FromMapUid,
-                DestinationMap = _transformSystem.GetMap(args.TargetCoordinates),
-                ShuttleTime = ftlTime,
-                SourceTime = ftlTime,
-                DestinationTime = ftlTime,
-            };
-            _deviceNetworkSystem.SendPacket(uid, null, ref payload, netComp.TransmitFrequency);
-        }
-    }
-
-    /// <summary>
-    ///     When the escape shuttle finishes FTL (docks at centcomm), have the timers display the round end countdown
-    /// </summary>
-    private void OnEmergencyFTLComplete(EntityUid uid, EmergencyShuttleComponent component, ref FTLCompletedEvent args)
-    {
-        var countdownTime = TimeSpan.FromSeconds(ConfigManager.GetCVar(CCVars.RoundRestartTime));
-        var shuttle = args.Entity;
-        if (TryComp<DeviceNetworkComponent>(shuttle, out var net))
-        {
-            var payload = new ScreenShuttlePayload
-            {
-                Shuttle = shuttle,
-                SourceMap = _roundEnd.GetCentcomm(),
-                DestinationMap = _roundEnd.GetStation(),
-                ShuttleTime = countdownTime,
-                SourceTime = countdownTime,
-                DestinationTime = countdownTime,
-            };
-
-            // by popular request
-            // https://discord.com/channels/310555209753690112/770682801607278632/1189989482234126356
-            if (_random.Next(1000) == 0)
-            {
-                payload.OverrideText = ShuttleTimerMasks.Kill;
-                payload.OverrideColor = Color.Red;
-            }
-            else
-                payload.OverrideText = ShuttleTimerMasks.Bye;
-
-            _deviceNetworkSystem.SendPacket(shuttle, null, ref payload, net.TransmitFrequency);
-        }
-    }
-
-    /// <summary>
-    ///     Attempts to dock a station's emergency shuttle.
-    /// </summary>
-    /// <seealso cref="DockEmergencyShuttle"/>
-    public ShuttleDockResult? DockSingleEmergencyShuttle(EntityUid stationUid, StationEmergencyShuttleComponent? stationShuttle = null)
-    {
-        if (!Resolve(stationUid, ref stationShuttle))
-            return null;
-
-        if (!TryComp(stationShuttle.EmergencyShuttle, out TransformComponent? xform) ||
-            !TryComp<ShuttleComponent>(stationShuttle.EmergencyShuttle, out var shuttle))
-        {
-            Log.Error($"Attempted to call an emergency shuttle for an uninitialized station? Station: {ToPrettyString(stationUid)}. Shuttle: {ToPrettyString(stationShuttle.EmergencyShuttle)}");
-            return null;
+            stayDuration += 300;
         }
 
-        var targetGrid = _station.GetLargestGrid(stationUid);
-
-        // UHH GOOD LUCK
-        if (targetGrid == null)
-        {
-            _logger.Add(
-                LogType.EmergencyShuttle,
-                LogImpact.High,
-                $"Emergency shuttle {ToPrettyString(stationUid)} unable to dock with station {ToPrettyString(stationUid)}");
-
-            return new ShuttleDockResult
-            {
-                Station = (stationUid, stationShuttle),
-                ResultType = ShuttleDockResultType.GoodLuck,
-            };
-        }
-
-        ShuttleDockResultType resultType;
-        if (_shuttle.TryFTLDock(stationShuttle.EmergencyShuttle.Value, shuttle, targetGrid.Value, out var config, DockTag))
-        {
-            _logger.Add(
-                LogType.EmergencyShuttle,
-                LogImpact.High,
-                $"Emergency shuttle {ToPrettyString(stationUid)} docked with stations");
-
-            resultType = _dock.IsConfigPriority(config, DockTag)
-                ? ShuttleDockResultType.PriorityDock
-                : ShuttleDockResultType.OtherDock;
-        }
-        else
-        {
-            _logger.Add(
-                LogType.EmergencyShuttle,
-                LogImpact.High,
-                $"Emergency shuttle {ToPrettyString(stationUid)} unable to find a valid docking port for {ToPrettyString(stationUid)}");
-
-            resultType = ShuttleDockResultType.NoDock;
-        }
-
-        return new ShuttleDockResult
-        {
-            Station = (stationUid, stationShuttle),
-            DockingConfig = config,
-            ResultType = resultType,
-            TargetGrid = targetGrid,
-        };
-    }
-
-    /// <summary>
-    /// Do post-shuttle-dock setup. Announce to the crew and set up shuttle timers.
-    /// </summary>
-    public void AnnounceShuttleDock(ShuttleDockResult result, bool extended)
-    {
-        var stationShuttleComp = result.Station.Comp;
-        var shuttle = result.Station.Comp.EmergencyShuttle;
-
-        DebugTools.Assert(shuttle != null);
-
-        // BEGIN Funky
-        var paExclusive = PAAnnouncementCVars.IsPAEnabledAndExclusive(_cfg); // funky
-
-        if (result.ResultType == ShuttleDockResultType.GoodLuck)
-        {
-            // funky - getting this earlier so it can be passed into the announcement
-            _announcer.TryGetAnnouncerSound(stationShuttleComp.FailureAudio, out var sound);
-
-            _chatSystem.DispatchStationAnnouncement(
-                result.Station,
-                Loc.GetString(stationShuttleComp.FailureAnnouncement),
-                sender: Loc.GetString("chat-manager-sender-sistr"), // funky
-                playDefaultSound: paExclusive,
-                announcementSound: paExclusive ? sound : null, // funky
-                colorOverride: Color.FromHex("#f9a524")); // funky
-
-            // TODO: Need filter extensions or something don't blame me.
-            // Macrocosm edit start - announcer variation
-            if (!paExclusive) // funky
-                _audio.PlayGlobal(sound, Filter.Broadcast(), true);
-            // Macrocosm edit end
-            // END Funky
-            return;
-        }
-
-        DebugTools.Assert(result.TargetGrid != null);
-
-        // Send station announcement.
-
-        var targetXform = Transform(result.TargetGrid.Value);
-        var angle = _dock.GetAngle(
-            shuttle.Value,
-            Transform(shuttle.Value),
-            result.TargetGrid.Value,
-            targetXform);
-
-        var direction = ContentLocalizationManager.FormatDirection(angle.GetDir());
-        var location = FormattedMessage.RemoveMarkupPermissive(
-            _navMap.GetNearestBeaconString((shuttle.Value, Transform(shuttle.Value))));
-
-        var extendedText = extended ? Loc.GetString(stationShuttleComp.LaunchExtendedMessage) : "";
-        var locKey = result.ResultType == ShuttleDockResultType.NoDock
-            ? stationShuttleComp.NearbyAnnouncement
-            : stationShuttleComp.DockedAnnouncement;
-
-        // Macrocosm edit start - announcer variation
-        // Funky - getting this earlier so it can be passed into the announcement
-        var audioId = result.ResultType == ShuttleDockResultType.NoDock
-            ? stationShuttleComp.NearbyAudio
-            : stationShuttleComp.DockedAudio;
-
-        _announcer.TryGetAnnouncerSound(audioId, out var audio);
-
-
-        _chatSystem.DispatchStationAnnouncement(
-            result.Station,
-            Loc.GetString(
-                locKey,
-                ("time", $"{_consoleAccumulator:0}"),
-                ("direction", direction),
-                ("location", location),
-                ("extended", extendedText)),
-            sender: Loc.GetString("chat-manager-sender-sistr"), // funky
-            playDefaultSound: paExclusive, // funky
-            announcementSound: audio, // funky
-            colorOverride: Color.FromHex("#f9a524")); // funky
-        // Macrocosm edit end
-
-        // Trigger shuttle timers on the shuttle.
-
-        var time = TimeSpan.FromSeconds(_consoleAccumulator);
-        if (TryComp<DeviceNetworkComponent>(shuttle, out var netComp))
-        {
-            var payload = new ScreenShuttlePayload
-            {
-                Shuttle = shuttle,
-                SourceMap = targetXform.MapUid,
-                DestinationMap = _roundEnd.GetCentcomm(),
-                ShuttleTime = time,
-                SourceTime = time,
-                DestinationTime = time + TimeSpan.FromSeconds(TransitTime),
-                Docked = true,
-            };
-            _deviceNetworkSystem.SendPacket(shuttle.Value, null, ref payload, netComp.TransmitFrequency);
-        }
-
-        // Play announcement audio.
-
-        // TODO: Need filter extensions or something don't blame me.
-        if (!paExclusive) // funky
-            _audio.PlayGlobal(audio, Filter.Broadcast(), true);
-    }
-
-    private void OnStationInit(EntityUid uid, StationCentcommComponent component, MapInitEvent args)
-    {
-        // This is handled on map-init, so that centcomm has finished initializing by the time the StationPostInitEvent
-        // gets raised
-        if (!_emergencyShuttleEnabled)
-            return;
-
-        // Post mapinit? fancy
-        if (TryComp(component.Entity, out TransformComponent? xform))
-        {
-            component.MapEntity = xform.MapUid;
-            return;
-        }
-
-        AddCentcomm(uid, component);
-    }
-
-    private void OnStationStartup(Entity<StationEmergencyShuttleComponent> ent, ref StationPostInitEvent args)
-    {
-        AddEmergencyShuttle((ent, ent));
-    }
-
-    /// <summary>
-    /// Teleports the emergency shuttle to its station and starts the countdown until it launches.
-    /// </summary>
-    /// <remarks>
-    /// If the emergency shuttle is disabled, this immediately ends the round.
-    /// </remarks>
-    public void DockEmergencyShuttle()
-    {
-        if (EmergencyShuttleArrived)
-            return;
-
-        if (!_emergencyShuttleEnabled)
-        {
-            _roundEnd.EndRound();
-            return;
-        }
-
-        _consoleAccumulator = ConfigManager.GetCVar(CCVars.EmergencyShuttleDockTime);
-        EmergencyShuttleArrived = true;
-
-        var query = AllEntityQuery<StationEmergencyShuttleComponent>();
-
-        var dockResults = new List<ShuttleDockResult>();
-
-        while (query.MoveNext(out var uid, out var comp))
-        {
-            if (DockSingleEmergencyShuttle(uid, comp) is { } dockResult)
-                dockResults.Add(dockResult);
-        }
-
-        // Make the shuttle wait longer if it couldn't dock in the normal spot.
-        // We have to handle the possibility of there being multiple stations, so since the shuttle timer is global,
-        // use the WORST value we have.
-        var worstResult = dockResults.Max(x => x.ResultType);
-        var multiplier = worstResult switch
-        {
-            ShuttleDockResultType.OtherDock => ConfigManager.GetCVar(
-                CCVars.EmergencyShuttleDockTimeMultiplierOtherDock),
-            ShuttleDockResultType.NoDock => ConfigManager.GetCVar(
-                CCVars.EmergencyShuttleDockTimeMultiplierNoDock),
-            // GoodLuck doesn't get a multiplier.
-            // Quite frankly at that point the round is probably so fucked that you'd rather it be over ASAP.
-            _ => 1,
-        };
-
-        _consoleAccumulator *= multiplier;
-
-        foreach (var shuttleDockResult in dockResults)
-        {
-            AnnounceShuttleDock(shuttleDockResult, multiplier > 1);
-        }
-
-        _commsConsole.UpdateCommsConsoleInterface();
-    }
-
-    private void SetupEmergencyShuttle()
-    {
-        if (!_emergencyShuttleEnabled)
-            return;
-
-        var centcommQuery = AllEntityQuery<StationCentcommComponent>();
-
-        while (centcommQuery.MoveNext(out var uid, out var centcomm))
-        {
-            AddCentcomm(uid, centcomm);
-        }
-
-        var query = AllEntityQuery<StationEmergencyShuttleComponent>();
-
-        while (query.MoveNext(out var uid, out var comp))
-        {
-            AddEmergencyShuttle((uid, comp));
-        }
-    }
-
-    private void AddCentcomm(EntityUid station, StationCentcommComponent component)
-    {
-        DebugTools.Assert(LifeStage(station) >= EntityLifeStage.MapInitialized);
-        if (component.MapEntity != null || component.Entity != null)
-        {
-            Log.Warning("Attempted to re-add an existing centcomm map.");
-            return;
-        }
-
-        // Check for existing centcomms and just point to that
-        var query = AllEntityQuery<StationCentcommComponent>();
-        while (query.MoveNext(out var otherComp))
-        {
-            if (otherComp == component)
-                continue;
-
-            if (!Exists(otherComp.MapEntity) || !Exists(otherComp.Entity))
-            {
-                Log.Error($"Discovered invalid centcomm component?");
-                ClearCentcomm(otherComp);
-                continue;
-            }
-
-            component.MapEntity = otherComp.MapEntity;
-            component.Entity = otherComp.Entity;
-            component.ShuttleIndex = otherComp.ShuttleIndex;
-            return;
-        }
-
-        if (string.IsNullOrEmpty(component.Map.ToString()))
-        {
-            Log.Warning("No CentComm map found, skipping setup.");
-            return;
-        }
-
-        var map = _mapSystem.CreateMap(out var mapId);
-        if (!_loader.TryLoadGrid(mapId, component.Map, out var grid))
-        {
-            Log.Error($"Failed to set up centcomm grid!");
-            return;
-        }
-
-        if (!Exists(map))
-        {
-            Log.Error($"Failed to set up centcomm map!");
-            QueueDel(grid);
-            return;
-        }
-
-        if (!Exists(grid))
-        {
-            Log.Error($"Failed to set up centcomm grid!");
-            QueueDel(map);
-            return;
-        }
-
-        var xform = Transform(grid.Value);
-        if (xform.ParentUid != map || xform.MapUid != map)
-        {
-            Log.Error($"Centcomm grid is not parented to its own map?");
-            QueueDel(map);
-            QueueDel(grid);
-            return;
-        }
-
-        component.MapEntity = map;
-        _metaData.SetEntityName(map, Loc.GetString("map-name-centcomm"));
-        component.Entity = grid;
-        _shuttle.TryAddFTLDestination(mapId, true, out _);
-        Log.Info($"Created centcomm grid {ToPrettyString(grid)} on map {ToPrettyString(map)} for station {ToPrettyString(station)}");
-    }
-
-    public HashSet<EntityUid> GetCentcommMaps()
-    {
-        var query = AllEntityQuery<StationCentcommComponent>();
-        var maps = new HashSet<EntityUid>(Count<StationCentcommComponent>());
-
-        while (query.MoveNext(out var comp))
-        {
-            if (comp.MapEntity != null)
-                maps.Add(comp.MapEntity.Value);
-        }
-
-        return maps;
+        //TODO: make this raise an event for the shuttle's ETD screen to catch and use the number from to start counting down
     }
 
     private void AddEmergencyShuttle(Entity<StationEmergencyShuttleComponent?, StationCentcommComponent?> ent)
@@ -669,15 +235,7 @@ public sealed partial class TraderShuttleSystem : EntitySystem
         EnsureComp<PreventPilotComponent>(shuttle.Value);
         EnsureComp<EmergencyShuttleComponent>(shuttle.Value);
 
-        Log.Info($"Added emergency shuttle {ToPrettyString(shuttle)} for station {ToPrettyString(ent)} and centcomm {ToPrettyString(ent.Comp2.Entity)}");
-    }
-
-    private bool IsOnGrid(TransformComponent xform, EntityUid shuttle, MapGridComponent? grid = null, TransformComponent? shuttleXform = null)
-    {
-        if (!Resolve(shuttle, ref grid, ref shuttleXform))
-            return false;
-
-        return _transformSystem.GetWorldMatrix(shuttleXform).TransformBox(grid.LocalAABB).Contains(_transformSystem.GetWorldPosition(xform));
+        Log.Info($"Added emergency shuttle {ToPrettyString(shuttle)} for station {ToPrettyString(ent)}");
     }
 
 }
