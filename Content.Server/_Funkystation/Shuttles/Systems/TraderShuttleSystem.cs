@@ -47,7 +47,7 @@ namespace Content.Server._Funkystation.Shuttles.Systems; //defines the name of t
 public sealed partial class TraderShuttleSystem : EntitySystem
 {
     /*
-     * Handles the trader shuttle spawn
+     * Handles the trader shuttle spawn and keeps track of some key shared values
      */
 
     [Dependency] private IAdminLogManager _logger = default!;
@@ -89,7 +89,8 @@ public sealed partial class TraderShuttleSystem : EntitySystem
         // make any object of this class listen for these events that won't be coming from over the network (server side in this case because we're in content.server)
         SubscribeLocalEvent<RoundStartingEvent>(OnRoundStart); //listens for the round starting..
         SubscribeLocalEvent<RoundRestartCleanupEvent>(OnRoundCleanup); //listens to check for the round restarting in order to stop/reset some things
-        
+        SubscribeLocalEvent<MapComponent, StationPostInitEvent>(OnStationStartup);
+
         SubscribeLocalEvent<TraderShuttleComponent, TraderDamagedEvent>(OnTraderDamaged);//raised if key trader shuttle infrastructure is damaged
         SubscribeLocalEvent<TraderShuttleComponent, TraderKilledEvent>(OnTraderKilled);//raised if the cockpit gets killed
         SubscribeLocalEvent<TraderShuttleComponent, TraderDepartureEvent>(OnTraderDeparture);//traders leaving can have consequences for reputation. must contain the rep loss if any 
@@ -111,6 +112,11 @@ public sealed partial class TraderShuttleSystem : EntitySystem
     private void OnRoundCleanup(RoundRestartCleanupEvent ev)
     {
         //stop the counter for trader spawn
+    }
+
+    private void OnStationStartup(Entity<MapComponent> station, StationPostInitEvent ev)
+    {
+        StartTraderShuttleSpawn(station);
     }
 
     private void OnTraderDamaged(TraderShuttleComponent traderID, TraderDamagedEvent ev)
@@ -150,7 +156,8 @@ public sealed partial class TraderShuttleSystem : EntitySystem
     {
         base.Update(frameTime);
         if (_ticker.RunLevel != GameRunLevel.PreRoundLobby)// Don't handle any of this logic if in lobby
-            UpdateEmergencyConsole(frameTime); //TODO: make this update other things instead
+            //UpdateEmergencyConsole(frameTime); 
+            //TODO: make this update other things instead
     }
 
     /// <summary>
@@ -178,42 +185,31 @@ public sealed partial class TraderShuttleSystem : EntitySystem
         //TODO: make this raise an event for the shuttle's ETD screen to catch and use the number from to start counting down
     }
 
-    private void AddEmergencyShuttle(Entity<StationEmergencyShuttleComponent?, StationCentcommComponent?> ent)
+    //TODO: add a check for number of shuttles existing. Cannot spawn if 3 are in existence. If could not spawn, temporarily use spawn timer of 1 minute. If spawned successfully, use the rep spawn timer.
+    private void StartTraderShuttleSpawn(Entity<MapComponent> station)
     {
-        if (!Resolve(ent.Owner, ref ent.Comp1, ref ent.Comp2))
+        if (!tryComp(station.comp1)) //check that the station grid exists, otherwise exit 
             return;
 
-        if (!_emergencyShuttleEnabled)
+        if (!_traderShuttlesEnabled) //make sure traders are on, otherwise exit
             return;
 
-        if (ent.Comp1.EmergencyShuttle != null)
+        //TODO: make max shuttle count a per-station value that's defined in its yaml then make this if check for it instead of default 3
+        if (GetTraderShuttles().Count >= 3)//checking how many trader shuttles are in existence, if 3 or more exit and set respawn timer to 1 minute (check again in 1 minute) 
         {
-            if (Exists(ent.Comp1.EmergencyShuttle))
-            {
-                Log.Error($"Attempted to add an emergency shuttle to {ToPrettyString(ent)}, despite a shuttle already existing?");
-                return;
-            }
-
-            Log.Error($"Encountered deleted emergency shuttle during initialization of {ToPrettyString(ent)}");
-            ent.Comp1.EmergencyShuttle = null;
-        }
-
-        if (!TryComp(ent.Comp2.MapEntity, out MapComponent? map))
-        {
-            Log.Error($"Failed to add emergency shuttle - centcomm has not been initialized? {ToPrettyString(ent)}");
+            //TODO: switch to 1 minute spawn timer
             return;
         }
-        
-        #region SHUTTLE SPAWN
-        // Load escape shuttle
-        var shuttlePath = ent.Comp1.EmergencyShuttlePath;
-        if (!_loader.TryLoadGrid(map.MapId,
-            shuttlePath,
-            out var shuttle,
-            // Should be far enough... right? I'm too lazy to bounds check CentCom rn.
-            offset: new Vector2(500f + ent.Comp2.ShuttleIndex, 0f)))
+
+        // Load trader shuttle
+        String shuttlePath = "/Maps/_Funkystation/Shuttles/Traders/default.yml"; //TODO: randomize path for randomized shuttle types 
+        if (!_loader.TryLoadGrid(ent.MapId, //load into the active station map
+            shuttlePath, //use the trader shuttle type we chose
+            out var shuttle, //a new shuttle entity is created, this is the corresponding variable
+            offset: new Vector2(500f + ent.ShuttleIndex, 0f))) //an offset is required so the shuttle doesnt spawn into the map. this is an arbitrary value plus the shuttleindex of the station
+            //TODO: look at other grid spawners like the magnet one to see how they make this offset work for multiple grids 
         {
-            Log.Error($"Unable to spawn emergency shuttle {shuttlePath} for {ToPrettyString(ent)}");
+            Log.Error($"Unable to spawn trader shuttle {shuttlePath} for {ToPrettyString(ent)}"); //if the trader shuttle could not be loaded successfully, log an error and exit
             return;
         }
 
@@ -230,12 +226,11 @@ public sealed partial class TraderShuttleSystem : EntitySystem
             comp.ShuttleIndex = ent.Comp2.ShuttleIndex;
         }
 
-        ent.Comp1.EmergencyShuttle = shuttle;
         EnsureComp<ProtectedGridComponent>(shuttle.Value);
         EnsureComp<PreventPilotComponent>(shuttle.Value);
         EnsureComp<EmergencyShuttleComponent>(shuttle.Value);
 
-        Log.Info($"Added emergency shuttle {ToPrettyString(shuttle)} for station {ToPrettyString(ent)}");
+        Log.Info($"Added trader shuttle {ToPrettyString(shuttle)} for station {ToPrettyString(ent)}");
     }
 
 }
