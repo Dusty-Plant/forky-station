@@ -34,6 +34,12 @@ public sealed partial class CCVars
         CVarDef.Create("shuttle.arrivals", false, CVar.SERVERONLY); // funky, everyone comes out of cryo
 
     /// <summary>
+    ///     Whether the traders system is enabled.
+    /// </summary>
+    public static readonly CVarDef<bool> TraderShuttles =
+        CVarDef.Create("shuttle.traders", true, CVar.SERVERONLY); // funky, trader shuttles spawn and the ATS does not
+
+    /// <summary>
     ///     The map to use for the arrivals station.
     /// </summary>
     public static readonly CVarDef<string> ArrivalsMap =

@@ -16,6 +16,7 @@ using Content.Server.RoundEnd;
 using Content.Server.Screens.Components;
 using Content.Server.Shuttles.Components;
 using Content.Server.Shuttles.Events;
+using Content.Server.Shuttles.Systems;
 using Content.Server.Station.Events;
 using Content.Server.Station.Systems;
 using Content.Shared._Funkystation.CCVar;
@@ -71,34 +72,30 @@ public sealed partial class TraderShuttleSystem : EntitySystem
     [Dependency] private StationSystem _station = default!;
     [Dependency] private TransformSystem _transformSystem = default!;
     [Dependency] private UserInterfaceSystem _uiSystem = default!;
-    [Dependency] private IConfigurationManager _cfg = null!; // funky - pa announcements cvar
     [Dependency] private AnnouncerManager _announcer = default!; // Macrocosm edit
+    [Dependency] private IConfigurationManager _configManager = default!;
 
-    private const float ShuttleSpawnBuffer = 1f; //used as a buffer when registering the size value of the shuttle. Adding 1 acts as a small guard rail against unintended collisions when spawning. 
-
-    private bool _traderShuttleEnabled; //used to check if traders are on via the cvar
+    private bool _traderShuttlesEnabled; //used to check if traders are on via the cvar
 
     public override void Initialize() //Initializing the system
     {
-        base.Initialize();
+        base.Initialize(); //runs the initialize function from EntitySystem (this is a convention, while that function is currently empty it might get stuff added to it in the future, which is why we run it even though it's empty right now.)
 
-        _traderShuttlesEnabled = ConfigManager.GetCVar(CCVars.TraderShuttlesEnabled);
-        // Don't immediately invoke as roundstart will just handle it. MAKE SURE TO HAVE THIS HAPPEN IF TRADERS ARE ON. WILL CREATE THIS SYSTEM
-        Subs.CVar(ConfigManager, CCVars.TraderShuttlesEnabled, SetTraderShuttlesEnabled);
+        _traderShuttlesEnabled = _configManager.GetCVar(CCVars.TraderShuttles);
+        Subs.CVar(_configManager, CCVars.TraderShuttles, SetTraderShuttlesEnabled);
 
         // make any object of this class listen for these events that won't be coming from over the network (server side in this case because we're in content.server)
-        SubscribeLocalEvent<RoundStartingEvent>(OnRoundStart); //listens for the round starting..
+        SubscribeLocalEvent<RoundStartingEvent>(OnRoundStart); //listens for the round starting
         SubscribeLocalEvent<RoundRestartCleanupEvent>(OnRoundCleanup); //listens to check for the round restarting in order to stop/reset some things
-        SubscribeLocalEvent<MapComponent, StationPostInitEvent>(OnStationStartup);
+        SubscribeLocalEvent<MapComponent, StationPostInitEvent>(OnStationStartup); //when the station starts, runs OnStationStartup and sends us the MapComponent
 
-        SubscribeLocalEvent<TraderShuttleComponent, TraderDamagedEvent>(OnTraderDamaged);//raised if key trader shuttle infrastructure is damaged
-        SubscribeLocalEvent<TraderShuttleComponent, TraderKilledEvent>(OnTraderKilled);//raised if the cockpit gets killed
-        SubscribeLocalEvent<TraderShuttleComponent, TraderDepartureEvent>(OnTraderDeparture);//traders leaving can have consequences for reputation. must contain the rep loss if any 
-        SubscribeLocalEvent<TraderShuttleComponent, TraderArrivalEvent>(OnTraderArrival);
+        //SubscribeLocalEvent<TraderShuttleComponent, TraderDamagedEvent>(OnTraderDamaged);//raised if key trader shuttle infrastructure is damaged
+        //SubscribeLocalEvent<TraderShuttleComponent, TraderKilledEvent>(OnTraderKilled);//raised if the cockpit gets killed
+        //SubscribeLocalEvent<TraderShuttleComponent, TraderDepartureEvent>(OnTraderDeparture);//traders leaving can have consequences for reputation. must contain the rep loss if any 
+
         // make any object of this class listen for these events coming from over the network (so from a client in this case)
-        SubscribeNetworkEvent<TraderShuttlesRequestPositionMessage>(OnTraderShuttlesRequestPosition); //for debugging. returns all trader shuttles and their position
+        //SubscribeNetworkEvent<TraderShuttlesRequestPositionMessage>(OnTraderShuttlesRequestPosition); //for debugging. returns all trader shuttles and their position
         //need network events for being told about purchases, bounty completions
-
     }
 
     private void OnRoundStart(RoundStartingEvent ev)
@@ -114,11 +111,41 @@ public sealed partial class TraderShuttleSystem : EntitySystem
         //stop the counter for trader spawn
     }
 
-    private void OnStationStartup(Entity<MapComponent> station, StationPostInitEvent ev)
+    private void OnStationStartup(Entity<MapComponent> station, ref StationPostInitEvent args)
     {
-        StartTraderShuttleSpawn(station);
+        StartTraderShuttleSpawn((station, station));
     }
 
+    private void SetTraderShuttlesEnabled(bool value)
+    {
+        if (_traderShuttlesEnabled == value)
+        {
+            return;
+        }
+
+        _traderShuttlesEnabled = value;
+
+        if (!value)
+        {
+            CleanupTraderShuttles(); //if traders cvar is set to off, run the cleanup function
+        }
+    }
+
+    /// <summary>
+    ///     If the traders cvar gets toggled to off, we need to cleanup the shuttles and spawn the ATS back in
+    /// </summary>
+    private void CleanupTraderShuttles()
+    {
+        var query = GetTraderShuttles();
+
+        foreach (var uid in query)
+        {
+            RemCompDeferred<TraderShuttleComponent>(uid);
+        }
+        //todo: make this spawn the ATS back
+    }
+
+    /*
     private void OnTraderDamaged(TraderShuttleComponent traderID, TraderDamagedEvent ev)
     {
         //lowers rep by 60 (value to be tweaked)
@@ -133,7 +160,7 @@ public sealed partial class TraderShuttleSystem : EntitySystem
         //the trading terminal must be disabled when this happens, needs to be relayed from this system since the cockpit doesnt know its gridID(?)
 
     }
-
+    */
 
     /// <summary>
     ///     Attempts to get the EntityUid of every existing trader shuttle. can be used for debugging or other reasons. can return an empty list!
@@ -155,7 +182,7 @@ public sealed partial class TraderShuttleSystem : EntitySystem
     public override void Update(float frameTime)
     {
         base.Update(frameTime);
-        if (_ticker.RunLevel != GameRunLevel.PreRoundLobby)// Don't handle any of this logic if in lobby
+        if (_ticker.RunLevel != GameRunLevel.PreRoundLobby){} //Don't handle any of this logic if in lobby
             //UpdateEmergencyConsole(frameTime); 
             //TODO: make this update other things instead
     }
@@ -186,51 +213,38 @@ public sealed partial class TraderShuttleSystem : EntitySystem
     }
 
     //TODO: add a check for number of shuttles existing. Cannot spawn if 3 are in existence. If could not spawn, temporarily use spawn timer of 1 minute. If spawned successfully, use the rep spawn timer.
-    private void StartTraderShuttleSpawn(Entity<MapComponent> station)
+    private void StartTraderShuttleSpawn(Entity<MapComponent?, MapGridComponent?> station)
     {
-        if (!tryComp(station.comp1)) //check that the station grid exists, otherwise exit 
+        if (!Resolve(station.Owner, ref station.Comp1, ref station.Comp2)) //if the components dont exist, exit
             return;
 
         if (!_traderShuttlesEnabled) //make sure traders are on, otherwise exit
             return;
 
         //TODO: make max shuttle count a per-station value that's defined in its yaml then make this if check for it instead of default 3
-        if (GetTraderShuttles().Count >= 3)//checking how many trader shuttles are in existence, if 3 or more exit and set respawn timer to 1 minute (check again in 1 minute) 
+        if (GetTraderShuttles().Count >= 3)//checking how many trader shuttles are in existence, if 3 or more, exit and set respawn timer to 1 minute (check again in 1 minute) 
         {
             //TODO: switch to 1 minute spawn timer
             return;
         }
 
         // Load trader shuttle
-        String shuttlePath = "/Maps/_Funkystation/Shuttles/Traders/default.yml"; //TODO: randomize path for randomized shuttle types 
-        if (!_loader.TryLoadGrid(ent.MapId, //load into the active station map
+        var shuttlePath = new ResPath("/Maps/_Funkystation/Shuttles/Traders/traderShuttleDefault.yml"); //TODO: randomize path for randomized shuttle types 
+        if (!_loader.TryLoadGrid(station.Comp1.MapId, //load into the active station map (Comp1 is the map component, it's not defined as a variable anywhere, the code just does that)
             shuttlePath, //use the trader shuttle type we chose
             out var shuttle, //a new shuttle entity is created, this is the corresponding variable
-            offset: new Vector2(500f + ent.ShuttleIndex, 0f))) //an offset is required so the shuttle doesnt spawn into the map. this is an arbitrary value plus the shuttleindex of the station
-            //TODO: look at other grid spawners like the magnet one to see how they make this offset work for multiple grids 
+            offset: new Vector2(500f + station.Comp2.LocalAABB.Width + GetTraderShuttles().Count*30f, 0f))) //an offset is required so the shuttle doesnt spawn into the map. this is the station's size plus an arbitrary value plus the amount of shuttles spawned times 30 (arbitrary number, hoping traders shuttles arent more than 30 wide for now)
+        //TODO: look at other grid spawners like the magnet one to see how they make this offset work for multiple grids 
         {
-            Log.Error($"Unable to spawn trader shuttle {shuttlePath} for {ToPrettyString(ent)}"); //if the trader shuttle could not be loaded successfully, log an error and exit
+            Log.Error($"Unable to spawn trader shuttle {shuttlePath} for {ToPrettyString(station)}"); //if the trader shuttle could not be loaded successfully, log an error and exit
             return;
-        }
-
-        ent.Comp2.ShuttleIndex += Comp<MapGridComponent>(shuttle.Value).LocalAABB.Width + ShuttleSpawnBuffer; //this might be the code which determines available spawn/FTLable space
-
-        // Update indices for all centcomm comps pointing to same map
-        var query = AllEntityQuery<StationCentcommComponent>();
-
-        while (query.MoveNext(out var comp))
-        {
-            if (comp == ent.Comp2 || comp.MapEntity != ent.Comp2.MapEntity)
-                continue;
-
-            comp.ShuttleIndex = ent.Comp2.ShuttleIndex;
         }
 
         EnsureComp<ProtectedGridComponent>(shuttle.Value);
         EnsureComp<PreventPilotComponent>(shuttle.Value);
-        EnsureComp<EmergencyShuttleComponent>(shuttle.Value);
+        EnsureComp<TraderShuttleComponent>(shuttle.Value);
 
-        Log.Info($"Added trader shuttle {ToPrettyString(shuttle)} for station {ToPrettyString(ent)}");
+        Log.Info($"Added trader shuttle {ToPrettyString(shuttle)} for station {ToPrettyString(station)}");
     }
 
 }
