@@ -79,6 +79,7 @@ public sealed partial class TraderShuttleSystem : EntitySystem
 
     public override void Initialize() //Initializing the system
     {
+        Log.Info($"TraderInitialize");
         base.Initialize(); //runs the initialize function from EntitySystem (this is a convention, while that function is currently empty it might get stuff added to it in the future, which is why we run it even though it's empty right now.)
 
         _traderShuttlesEnabled = _configManager.GetCVar(CCVars.TraderShuttles);
@@ -97,7 +98,7 @@ public sealed partial class TraderShuttleSystem : EntitySystem
         //SubscribeNetworkEvent<TraderShuttlesRequestPositionMessage>(OnTraderShuttlesRequestPosition); //for debugging. returns all trader shuttles and their position
         //need network events for being told about purchases, bounty completions
     }
-
+    
     private void OnRoundStart(RoundStartingEvent ev)
     {
         //generate a table of prices for all items that can be bought, along with an attached multiplier (price fluctuation)
@@ -113,6 +114,7 @@ public sealed partial class TraderShuttleSystem : EntitySystem
 
     private void OnStationStartup(Entity<MapComponent> station, ref StationPostInitEvent args)
     {
+        Log.Info($"StartTraderShuttleSpawn");
         StartTraderShuttleSpawn((station, station));
     }
 
